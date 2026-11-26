@@ -1,3 +1,4 @@
+// ---------------------------------[ Config ]----------------------------------
 const TICK_MS = 1000;
 const HEARTBEAT_MS = 5000;
 const DRIFT_SECONDS = 2;
@@ -8,10 +9,12 @@ const ARTWORK_VIDEO_ID = /\/vi(?:_webp)?\/([\w-]{11})\//;
 const ARTIST_SELECTORS = ["ytd-watch-metadata ytd-channel-name a", "ytmusic-player-bar .byline a"];
 const ALBUM_SELECTOR = 'ytmusic-player-bar .byline a[href*="browse/MPRE"]';
 
+// ----------------------------------[ State ]----------------------------------
 let lastSent = null;
 let lastSentAt = 0;
 let reportedGone = true;
 
+// ------------------------------[ Page readers ]-------------------------------
 function findVideo() {
   for (const selector of VIDEO_SELECTORS) {
     const video = document.querySelector(selector);
@@ -77,18 +80,20 @@ function snapshot() {
     host: location.hostname,
     position: video.currentTime,
     duration: video.duration,
+    rate: video.playbackRate,
     paused: video.paused || video.ended,
     ad: Boolean(player && player.classList.contains("ad-showing")),
     ts: Date.now(),
   };
 }
 
+// ---------------------------------[ Sending ]---------------------------------
 function hasChanged(state, now) {
   if (!lastSent) return true;
-  for (const key of ["title", "artist", "album", "artwork", "videoId", "paused", "ad"]) {
+  for (const key of ["title", "artist", "album", "artwork", "videoId", "rate", "paused", "ad"]) {
     if (state[key] !== lastSent[key]) return true;
   }
-  const elapsed = lastSent.paused ? 0 : (now - lastSentAt) / 1000;
+  const elapsed = lastSent.paused ? 0 : ((now - lastSentAt) / 1000) * lastSent.rate;
   return Math.abs(state.position - (lastSent.position + elapsed)) > DRIFT_SECONDS;
 }
 
@@ -122,9 +127,10 @@ function tick() {
   }
 }
 
+// ---------------------------------[ Startup ]---------------------------------
 const timer = setInterval(tick, TICK_MS);
 
-for (const name of ["play", "pause", "seeked", "loadedmetadata", "ended"]) {
+for (const name of ["play", "pause", "seeked", "loadedmetadata", "ended", "ratechange"]) {
   document.addEventListener(name, tick, true);
 }
 document.addEventListener("yt-navigate-finish", tick);

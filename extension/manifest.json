@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YouTube Presence Bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Sends what is playing on YouTube and YouTube Music to the local youtube-presence script.",
   "incognito": "spanning",
   "host_permissions": ["http://127.0.0.1/*"],
