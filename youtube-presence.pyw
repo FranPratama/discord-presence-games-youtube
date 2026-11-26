@@ -52,7 +52,7 @@ EVENT_DEBOUNCE = 0.25
 EXTENSION_MAX_BODY = 16_384
 EXTENSION_PORT = 48217
 EXTENSION_READ_TIMEOUT = 5
-EXTENSION_STALE = 12
+EXTENSION_STALE = 75
 HEARTBEAT_INTERVAL = 15
 LOOKUP_DEADLINE = 1.0
 MATCH_THRESHOLD = 0.6
@@ -424,15 +424,19 @@ class ExtensionFeed:
             position = float(state.get("position") or 0)
             duration = float(state.get("duration") or 0)
             sent_at = float(state.get("ts") or 0) / 1000 or time.time()
+            rate = float(state.get("rate") or 1)
         except (TypeError, ValueError):
             return None
+        if not rate > 0:
+            rate = 1.0
         return {
             "title": title,
             "artist": artist,
             "is_playing": not state.get("paused"),
             "position": position,
             "duration": duration,
-            "start_time": int(sent_at - position),
+            "rate": rate,
+            "start_time": int(sent_at - position / rate),
             "ad": bool(state.get("ad")),
             "branding": _extension_branding(title, artist, state),
         }
@@ -535,7 +539,7 @@ def build_presence(media, platform, art_url, button_url, album=None, is_paused=F
 
     end_time = None
     if start_time and media["duration"] > 0:
-        end_time = int(start_time + media["duration"])
+        end_time = int(start_time + media["duration"] / media.get("rate", 1))
 
     return {
         "activity_type": ActivityType.LISTENING if is_music else ActivityType.WATCHING,
@@ -637,6 +641,7 @@ async def main_loop():
     last_key = None
     last_status = None
     last_start_time = 0
+    last_paused_state = None
     blank_since = None
 
     last_ad_key = None
@@ -695,6 +700,7 @@ async def main_loop():
                             last_key = None
                             last_status = None
                             last_start_time = 0
+                            last_paused_state = None
                     else:
                         last_ad_key = None
                         track_changed = media_key != last_key
@@ -760,10 +766,18 @@ async def main_loop():
                                 last_key = media_key
                                 last_status = "playing"
                                 last_start_time = media["start_time"]
+                                last_paused_state = None
 
                         else:
-                            if track_changed or last_status != "paused" or branding_refreshed:
-                                logging.info(f"⏸️ Paused on {current_platform}: {media['title']}")
+                            paused_state = _paused_state(media)
+                            if (
+                                track_changed or last_status != "paused"
+                                or branding_refreshed or paused_state != last_paused_state
+                            ):
+                                if track_changed or last_status != "paused":
+                                    logging.info(f"⏸️ Paused on {current_platform}: {media['title']}")
+                                elif paused_state != last_paused_state:
+                                    logging.info(f"⏩ Seeked while paused on {current_platform}: {media['title']}")
 
                                 await sender.push(RPC, build_presence(
                                     media, current_platform,
@@ -774,6 +788,7 @@ async def main_loop():
                                 last_key = media_key
                                 last_status = "paused"
                                 last_start_time = 0
+                                last_paused_state = paused_state
                 elif last_key is not None:
                     current_time = time.time()
                     if blank_since is None:
@@ -784,6 +799,7 @@ async def main_loop():
                         last_key = None
                         last_status = None
                         last_start_time = 0
+                        last_paused_state = None
                         blank_since = None
 
             except exceptions.ResponseTimeout:
@@ -799,6 +815,7 @@ async def main_loop():
                 sender.reset()
                 last_key = None
                 last_status = None
+                last_paused_state = None
             except Exception:
                 logging.exception("Unexpected error in main loop")
 

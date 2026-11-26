@@ -77,6 +77,7 @@ function snapshot() {
     host: location.hostname,
     position: video.currentTime,
     duration: video.duration,
+    rate: video.playbackRate,
     paused: video.paused || video.ended,
     ad: Boolean(player && player.classList.contains("ad-showing")),
     ts: Date.now(),
@@ -85,10 +86,10 @@ function snapshot() {
 
 function hasChanged(state, now) {
   if (!lastSent) return true;
-  for (const key of ["title", "artist", "album", "artwork", "videoId", "paused", "ad"]) {
+  for (const key of ["title", "artist", "album", "artwork", "videoId", "rate", "paused", "ad"]) {
     if (state[key] !== lastSent[key]) return true;
   }
-  const elapsed = lastSent.paused ? 0 : (now - lastSentAt) / 1000;
+  const elapsed = lastSent.paused ? 0 : ((now - lastSentAt) / 1000) * lastSent.rate;
   return Math.abs(state.position - (lastSent.position + elapsed)) > DRIFT_SECONDS;
 }
 
@@ -124,7 +125,7 @@ function tick() {
 
 const timer = setInterval(tick, TICK_MS);
 
-for (const name of ["play", "pause", "seeked", "loadedmetadata", "ended"]) {
+for (const name of ["play", "pause", "seeked", "loadedmetadata", "ended", "ratechange"]) {
   document.addEventListener(name, tick, true);
 }
 document.addEventListener("yt-navigate-finish", tick);
