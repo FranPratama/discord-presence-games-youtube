@@ -7,6 +7,7 @@ from pathlib import Path
 import pygetwindow as gw
 from pypresence import DiscordError, DiscordNotFound, InvalidID, PipeClosed, Presence
 
+# ---------------------------------[ Logging ]---------------------------------
 LOG_PATH = Path(__file__).with_name('game-presence.log')
 
 _log_handlers = [RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding='utf-8')]
@@ -19,6 +20,7 @@ logging.basicConfig(
     handlers=_log_handlers
 )
 
+# ---------------------------------[ Config ]----------------------------------
 POLL_INTERVAL = 15
 RECONNECT_DELAY = 10
 
@@ -52,6 +54,7 @@ GAMES = [
     }
 ]
 
+# -----------------------------[ Game detection ]------------------------------
 def get_active_game():
     try:
         windows = gw.getAllTitles()
@@ -83,6 +86,7 @@ def get_active_game():
                         return game
     return None
 
+# ---------------------------------[ Discord ]---------------------------------
 def _close_rpc(rpc, clear=False):
     if not rpc:
         return
@@ -93,6 +97,7 @@ def _close_rpc(rpc, clear=False):
     except Exception:
         pass
 
+# ----------------------------------[ Main ]-----------------------------------
 def main():
     current_rpc = None
     current_client_id = None

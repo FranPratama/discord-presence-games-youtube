@@ -24,6 +24,7 @@ from winrt.windows.media.control import \
     GlobalSystemMediaTransportControlsSessionPlaybackStatus
 from ytmusicapi import YTMusic
 
+# ---------------------------------[ Logging ]---------------------------------
 LOG_PATH = Path(__file__).with_name('youtube-presence.log')
 
 _file_handler = RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding='utf-8')
@@ -42,6 +43,7 @@ logging.basicConfig(
 for _noisy_logger in ("urllib3", "asyncio"):
     logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 
+# ---------------------------------[ Config ]----------------------------------
 AD_MAX_DURATION = 65
 AD_RECHECK_INTERVAL = 1
 API_TIMEOUT = 5
@@ -74,6 +76,7 @@ YOUTUBE_LOGO = "https://img.icons8.com/color/512/youtube-play.png"
 PAUSED_ICON = "https://img.icons8.com/ios-filled/100/FF0000/circled-pause.png"
 PLAYING_ICON = "https://img.icons8.com/ios-filled/100/FF0000/circled-play.png"
 
+# ------------------------------[ HTTP clients ]-------------------------------
 def _build_ytmusic_session():
     session = requests.Session()
     adapter = HTTPAdapter(max_retries=Retry(total=2, allowed_methods=None, backoff_factor=0))
@@ -88,6 +91,7 @@ YOUTUBE_VIDEO_PATTERN = re.compile(
     r'"videoRenderer":\{"videoId":"([\w-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"'
 )
 
+# -----------------------------[ Track matching ]------------------------------
 def _normalize(text):
     text = (text or "").lower()
     text = re.sub(r"[\(\[].*?[\)\]]", " ", text)
@@ -126,6 +130,7 @@ def _is_match(title, artist, found_title, found_artists):
 
     return title_hit and artist_hit
 
+# -----------------------------[ Metadata lookup ]-----------------------------
 ITUNES_ALBUM_SUFFIX = re.compile(r"\s+-\s+(?:Single|EP)$")
 
 def _upscale_thumbnail(url):
@@ -225,6 +230,7 @@ def _fetch_from_youtube(title):
 
     return None
 
+# ----------------------[ YouTube tabs and ad detection ]----------------------
 YOUTUBE_TAB_SUFFIX = re.compile(r"\s+(?:\|\s+YouTube Music|-\s+YouTube)(?:\s+-\s+.*)?$")
 YOUTUBE_TAB_COUNTER = re.compile(r"^\(\d+\)\s+")
 YOUTUBE_MUSIC_GENERIC_TAB = re.compile(r"^(?:\(\d+\)\s+)?YouTube Music(?:\s+-\s+.*)?$")
@@ -282,6 +288,7 @@ def fetch_media_data(title, artist):
 
     return result
 
+# -------------------------------[ Formatting ]--------------------------------
 def _format_clock(seconds):
     minutes, secs = divmod(int(max(seconds, 0)), 60)
     hours, minutes = divmod(minutes, 60)
@@ -301,6 +308,7 @@ def _clip(text):
         text = text[:DISCORD_TEXT_LIMIT - 1] + "…"
     return text.ljust(2, "​")
 
+# -----------------------------[ Media sessions ]------------------------------
 def _is_ignored(session):
     app_id = (session.source_app_user_model_id or "").lower()
     return any(name in app_id for name in IGNORED_APPS)
@@ -363,6 +371,7 @@ class MediaWatcher:
         except Exception:
             pass
 
+# -----------------------------[ Extension feed ]------------------------------
 VIDEO_ID_PATTERN = re.compile(r"[\w-]{11}")
 
 def _extension_branding(title, artist, state):
@@ -487,6 +496,7 @@ async def start_extension_server(feed):
     logging.info(f"Listening for browser extension on 127.0.0.1:{EXTENSION_PORT}")
     return server
 
+# ---------------------------------[ Discord ]---------------------------------
 async def connect_discord():
     try:
         logging.info("Connecting to Discord...")
@@ -498,6 +508,7 @@ async def connect_discord():
         logging.error(f"Failed to connect to Discord: {e}")
         return None
 
+# ------------------------------[ Windows media ]------------------------------
 async def get_media_info(manager):
     session = _pick_session(manager)
 
@@ -530,6 +541,7 @@ async def get_media_info(manager):
         "start_time": int(reference_time - position_secs)
     }
 
+# --------------------------------[ Presence ]---------------------------------
 def build_presence(media, platform, art_url, button_url, album=None, is_paused=False, start_time=None):
     state = _paused_state(media) if is_paused else (media["artist"] or "Playing Media")
 
@@ -621,6 +633,7 @@ class PresenceSender:
             return max(0.1, self._confirm_at - now, quota_wait)
         return None
 
+# --------------------------------[ Main loop ]--------------------------------
 async def wait_for_wake(wake, timeout):
     try:
         await asyncio.wait_for(wake.wait(), timeout)

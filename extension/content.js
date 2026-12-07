@@ -1,3 +1,4 @@
+// ---------------------------------[ Config ]----------------------------------
 const TICK_MS = 1000;
 const HEARTBEAT_MS = 5000;
 const DRIFT_SECONDS = 2;
@@ -8,10 +9,12 @@ const ARTWORK_VIDEO_ID = /\/vi(?:_webp)?\/([\w-]{11})\//;
 const ARTIST_SELECTORS = ["ytd-watch-metadata ytd-channel-name a", "ytmusic-player-bar .byline a"];
 const ALBUM_SELECTOR = 'ytmusic-player-bar .byline a[href*="browse/MPRE"]';
 
+// ----------------------------------[ State ]----------------------------------
 let lastSent = null;
 let lastSentAt = 0;
 let reportedGone = true;
 
+// ------------------------------[ Page readers ]-------------------------------
 function findVideo() {
   for (const selector of VIDEO_SELECTORS) {
     const video = document.querySelector(selector);
@@ -84,6 +87,7 @@ function snapshot() {
   };
 }
 
+// ---------------------------------[ Sending ]---------------------------------
 function hasChanged(state, now) {
   if (!lastSent) return true;
   for (const key of ["title", "artist", "album", "artwork", "videoId", "rate", "paused", "ad"]) {
@@ -123,6 +127,7 @@ function tick() {
   }
 }
 
+// ---------------------------------[ Startup ]---------------------------------
 const timer = setInterval(tick, TICK_MS);
 
 for (const name of ["play", "pause", "seeked", "loadedmetadata", "ended", "ratechange"]) {
