@@ -5,11 +5,11 @@ import re
 import sys
 import time
 import urllib.parse
-import urllib.request
-from collections import deque
+from collections import deque, namedtuple
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import lru_cache, partial
-from logging.handlers import RotatingFileHandler
+from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
 import pygetwindow as gw
@@ -27,7 +27,8 @@ from ytmusicapi import YTMusic
 # ---------------------------------[ Logging ]---------------------------------
 LOG_PATH = Path(__file__).with_name('youtube-presence.log')
 
-_file_handler = RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding='utf-8')
+_file_handler = TimedRotatingFileHandler(LOG_PATH, when='midnight', encoding='utf-8')
+_file_handler.rotator = lambda source, dest: Path(source).unlink(missing_ok=True)
 _file_handler.setLevel(logging.DEBUG)
 _log_handlers = [_file_handler]
 if sys.stderr:
@@ -76,6 +77,8 @@ YOUTUBE_LOGO = "https://img.icons8.com/color/512/youtube-play.png"
 PAUSED_ICON = "https://img.icons8.com/ios-filled/100/FF0000/circled-pause.png"
 PLAYING_ICON = "https://img.icons8.com/ios-filled/100/FF0000/circled-play.png"
 
+Branding = namedtuple("Branding", "art platform url album")
+
 # ------------------------------[ HTTP clients ]-------------------------------
 def _build_ytmusic_session():
     session = requests.Session()
@@ -115,20 +118,16 @@ def _is_match(title, artist, found_title, found_artists):
     )
 
     compact_artist = _normalize(artist).replace(" ", "")
-    artist_hit = False
-    for name in found_artists:
+
+    def artist_hit(name):
         norm_name = _normalize(name)
         compact_name = norm_name.replace(" ", "")
-        if not compact_name:
-            continue
-        if (
+        return bool(compact_name) and (
             (compact_artist and (compact_name in compact_artist or compact_artist in compact_name))
             or _contains_words(norm_title, norm_name)
-        ):
-            artist_hit = True
-            break
+        )
 
-    return title_hit and artist_hit
+    return title_hit and any(artist_hit(name) for name in found_artists)
 
 # -----------------------------[ Metadata lookup ]-----------------------------
 ITUNES_ALBUM_SUFFIX = re.compile(r"\s+-\s+(?:Single|EP)$")
@@ -161,7 +160,7 @@ def _fetch_from_ytmusic(title, artist):
             album = (song.get("album") or {}).get("name")
 
             logging.info(f"🎵 YT Music match: {song.get('title', title)}")
-            return (art_url, "YouTube Music", button_url, album)
+            return Branding(art_url, "YouTube Music", button_url, album)
     except Exception as e:
         logging.warning(f"YT Music API lookup failed: {e}")
 
@@ -169,21 +168,24 @@ def _fetch_from_ytmusic(title, artist):
 
 def _fetch_from_itunes(title, artist):
     try:
-        query = urllib.parse.quote(f"{title} {artist}")
-        url = f"https://itunes.apple.com/search?term={query}&entity=song&limit=1"
-        req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=API_TIMEOUT) as response:
-            data = json.loads(response.read())
-            if data['resultCount'] > 0:
-                track = data['results'][0]
-                if not _is_match(title, artist, track.get('trackName', ''), [track.get('artistName', '')]):
-                    logging.info(f"iTunes result rejected: {track.get('trackName')} by {track.get('artistName')}")
-                    return None
-                art = track['artworkUrl100'].replace('100x100bb', '512x512bb')
-                song_url = f"https://music.youtube.com/search?q={query}"
-                album = ITUNES_ALBUM_SUFFIX.sub("", track.get('collectionName') or "") or None
-                logging.info(f"🎵 iTunes fallback match: {title}")
-                return (art, "YouTube Music", song_url, album)
+        term = f"{title} {artist}"
+        response = _http.get(
+            "https://itunes.apple.com/search",
+            params={"term": term, "entity": "song", "limit": 1},
+            timeout=API_TIMEOUT,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if data['resultCount'] > 0:
+            track = data['results'][0]
+            if not _is_match(title, artist, track.get('trackName', ''), [track.get('artistName', '')]):
+                logging.info(f"iTunes result rejected: {track.get('trackName')} by {track.get('artistName')}")
+                return None
+            art = track['artworkUrl100'].replace('100x100bb', '512x512bb')
+            song_url = f"https://music.youtube.com/search?q={urllib.parse.quote(term)}"
+            album = ITUNES_ALBUM_SUFFIX.sub("", track.get('collectionName') or "") or None
+            logging.info(f"🎵 iTunes fallback match: {title}")
+            return Branding(art, "YouTube Music", song_url, album)
     except Exception as e:
         logging.warning(f"iTunes API lookup failed: {e}")
 
@@ -219,7 +221,7 @@ def _fetch_from_youtube(title):
             return None
 
         logging.info(f"📺 YouTube video match: {found_title}")
-        return (
+        return Branding(
             f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
             "YouTube",
             f"https://www.youtube.com/watch?v={video_id}",
@@ -253,6 +255,10 @@ def _youtube_windows():
             tabs.append(content)
     return tabs, has_generic_tab
 
+def _youtube_tab_open():
+    tabs, has_generic_tab = _youtube_windows()
+    return bool(tabs) or has_generic_tab
+
 def is_probably_ad(media):
     tabs, has_generic_tab = _youtube_windows()
     if not tabs:
@@ -269,24 +275,17 @@ def is_probably_ad(media):
     return True
 
 def youtube_fallback(title):
-    video_query = urllib.parse.quote(f"{title}")
-    video_url = f"https://www.youtube.com/results?search_query={video_query}"
-    return (YOUTUBE_LOGO, "YouTube", video_url, None)
+    video_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(title)}"
+    return Branding(YOUTUBE_LOGO, "YouTube", video_url, None)
 
 @lru_cache(maxsize=MEDIA_CACHE_SIZE)
 def fetch_media_data(title, artist):
-    result = _fetch_from_ytmusic(title, artist)
-
-    if not result:
-        result = _fetch_from_itunes(title, artist)
-
-    if not result:
-        result = _fetch_from_youtube(title)
-
-    if not result:
-        result = youtube_fallback(title)
-
-    return result
+    return (
+        _fetch_from_ytmusic(title, artist)
+        or _fetch_from_itunes(title, artist)
+        or _fetch_from_youtube(title)
+        or youtube_fallback(title)
+    )
 
 # -------------------------------[ Formatting ]--------------------------------
 def _format_clock(seconds):
@@ -389,11 +388,11 @@ def _extension_branding(title, artist, state):
             url = f"https://music.youtube.com/watch?v={video_id}"
         else:
             url = f"https://music.youtube.com/search?q={urllib.parse.quote(f'{title} {artist}'.strip())}"
-        return (art, "YouTube Music", url, str(state.get("album") or "") or None)
+        return Branding(art, "YouTube Music", url, str(state.get("album") or "") or None)
 
     if not video_id:
         return youtube_fallback(title)
-    return (thumbnail, "YouTube", f"https://www.youtube.com/watch?v={video_id}", None)
+    return Branding(thumbnail, "YouTube", f"https://www.youtube.com/watch?v={video_id}", None)
 
 class ExtensionFeed:
     def __init__(self, notify):
@@ -542,12 +541,11 @@ async def get_media_info(manager):
     }
 
 # --------------------------------[ Presence ]---------------------------------
-def build_presence(media, platform, art_url, button_url, album=None, is_paused=False, start_time=None):
+def build_presence(media, branding, is_paused=False, start_time=None):
     state = _paused_state(media) if is_paused else (media["artist"] or "Playing Media")
 
-    is_music = platform == "YouTube Music"
+    is_music = branding.platform == "YouTube Music"
     btn_label = "Play on YouTube Music" if is_music else "Watch on YouTube"
-    discord_button = [{"label": btn_label, "url": button_url}]
 
     end_time = None
     if start_time and media["duration"] > 0:
@@ -555,16 +553,16 @@ def build_presence(media, platform, art_url, button_url, album=None, is_paused=F
 
     return {
         "activity_type": ActivityType.LISTENING if is_music else ActivityType.WATCHING,
-        "name": platform,
+        "name": branding.platform,
         "details": _clip(media["title"]),
         "state": _clip(state),
         "start": start_time,
         "end": end_time,
-        "large_image": art_url,
-        "large_text": _clip(album) if album and not is_paused else None,
+        "large_image": branding.art,
+        "large_text": _clip(branding.album) if branding.album and not is_paused else None,
         "small_image": PAUSED_ICON if is_paused else PLAYING_ICON,
         "small_text": "Paused" if is_paused else "Playing",
-        "buttons": discord_button
+        "buttons": [{"label": btn_label, "url": branding.url}]
     }
 
 class PresenceSender:
@@ -634,6 +632,19 @@ class PresenceSender:
         return None
 
 # --------------------------------[ Main loop ]--------------------------------
+@dataclass
+class Shown:
+    key: tuple = None
+    status: str = None
+    start_time: int = 0
+    paused_state: str = None
+
+async def _lookup(media_key, wake):
+    task = asyncio.create_task(asyncio.to_thread(fetch_media_data, *media_key))
+    task.add_done_callback(lambda _: wake.set())
+    await asyncio.wait({task}, timeout=LOOKUP_DEADLINE)
+    return task
+
 async def wait_for_wake(wake, timeout):
     try:
         await asyncio.wait_for(wake.wait(), timeout)
@@ -651,10 +662,7 @@ async def main_loop():
     feed = ExtensionFeed(wake.set)
     extension_server = await start_extension_server(feed)
 
-    last_key = None
-    last_status = None
-    last_start_time = 0
-    last_paused_state = None
+    shown = Shown()
     blank_since = None
 
     last_ad_key = None
@@ -666,10 +674,7 @@ async def main_loop():
     album_key = None
     album_task = None
 
-    current_art_url = YOUTUBE_MUSIC_LOGO
-    current_platform = "YouTube Music"
-    current_button_url = "https://music.youtube.com"
-    current_album = None
+    branding = Branding(YOUTUBE_MUSIC_LOGO, "YouTube Music", "https://music.youtube.com", None)
 
     logging.info("Listening for media changes...")
 
@@ -685,7 +690,11 @@ async def main_loop():
                 await sender.flush(RPC)
 
                 try:
-                    media = feed.current() or await get_media_info(manager)
+                    media = feed.current()
+                    if media is None:
+                        media = await get_media_info(manager)
+                        if media and not _youtube_tab_open():
+                            media = None
                 except Exception as e:
                     logging.warning(f"Failed to read Windows media info: {e}")
                     await wait_for_wake(wake, RECONNECT_INTERVAL)
@@ -696,7 +705,7 @@ async def main_loop():
                     blank_since = None
 
                     media_key = (media["title"], media["artist"] or "")
-                    if media_key != last_key:
+                    if media_key != shown.key:
                         logging.debug(
                             f"Track change: title={media['title']!r} artist={media['artist']!r} "
                             f"duration={media['duration']:.1f} windows={_youtube_windows()!r}"
@@ -704,115 +713,82 @@ async def main_loop():
                     if "ad" in media:
                         ad_active = media["ad"]
                     else:
-                        ad_active = media_key != last_key and is_probably_ad(media)
+                        ad_active = media_key != shown.key and is_probably_ad(media)
                     if ad_active:
                         if media_key != last_ad_key:
                             logging.info(f"🚫 Ad playing, clearing status: {media['title']}")
                             last_ad_key = media_key
                             await sender.push(RPC, None)
-                            last_key = None
-                            last_status = None
-                            last_start_time = 0
-                            last_paused_state = None
+                            shown = Shown()
                     else:
                         last_ad_key = None
-                        track_changed = media_key != last_key
+                        track_changed = media_key != shown.key
 
                         branding_refreshed = False
                         if media.get("branding"):
-                            branding = media["branding"]
-                            if branding[1] == "YouTube Music" and not branding[3]:
+                            new_branding = media["branding"]
+                            if new_branding.platform == "YouTube Music" and not new_branding.album:
                                 if media_key != album_key:
                                     album_key = media_key
-                                    album_task = asyncio.create_task(asyncio.to_thread(fetch_media_data, *media_key))
-                                    album_task.add_done_callback(lambda _: wake.set())
-                                    await asyncio.wait({album_task}, timeout=LOOKUP_DEADLINE)
+                                    album_task = await _lookup(media_key, wake)
                                 if album_task.done() and not album_task.exception():
-                                    _, found_platform, _, found_album = album_task.result()
-                                    if found_platform == "YouTube Music" and found_album:
-                                        branding = branding[:3] + (found_album,)
+                                    found = album_task.result()
+                                    if found.platform == "YouTube Music" and found.album:
+                                        new_branding = new_branding._replace(album=found.album)
                             lookup_key = media_key
                             lookup_task = None
                             branding_final = True
-                            current_branding = (current_art_url, current_platform, current_button_url, current_album)
-                            branding_refreshed = current_branding != branding
-                            current_art_url, current_platform, current_button_url, current_album = branding
+                            branding_refreshed = branding != new_branding
+                            branding = new_branding
                         elif media_key != lookup_key:
                             lookup_key = media_key
                             branding_final = False
-                            lookup_task = asyncio.create_task(asyncio.to_thread(fetch_media_data, *media_key))
-                            lookup_task.add_done_callback(lambda _: wake.set())
-                            await asyncio.wait({lookup_task}, timeout=LOOKUP_DEADLINE)
+                            lookup_task = await _lookup(media_key, wake)
 
                         if not branding_final:
                             if lookup_task.done():
                                 try:
-                                    current_art_url, current_platform, current_button_url, current_album =lookup_task.result()
+                                    branding = lookup_task.result()
                                 except Exception as e:
                                     logging.warning(f"Media lookup failed: {e}")
-                                    current_art_url, current_platform, current_button_url, current_album =youtube_fallback(media["title"])
+                                    branding = youtube_fallback(media["title"])
                                 branding_final = True
                                 branding_refreshed = True
                             elif track_changed:
-                                current_art_url, current_platform, current_button_url, current_album =youtube_fallback(media["title"])
+                                branding = youtube_fallback(media["title"])
 
-                        if media["is_playing"]:
-                            scrubbed = (
-                                last_status == "playing"
-                                and abs(media["start_time"] - last_start_time) > SCRUB_THRESHOLD
-                            )
+                        is_paused = not media["is_playing"]
+                        status = "paused" if is_paused else "playing"
+                        start_time = None if is_paused else media["start_time"]
+                        paused_state = _paused_state(media) if is_paused else None
+                        same_status = not track_changed and shown.status == status
+                        scrubbed = (
+                            same_status and not is_paused
+                            and abs(start_time - shown.start_time) > SCRUB_THRESHOLD
+                        )
+                        seeked = same_status and is_paused and paused_state != shown.paused_state
 
-                            if track_changed or last_status != "playing" or branding_refreshed or scrubbed:
-                                if scrubbed and not track_changed:
-                                    logging.info(f"⏩ Scrubbed on {current_platform}: {media['title']}")
-                                elif track_changed or last_status != "playing":
-                                    logging.info(f"▶️ Playing on {current_platform}: {media['title']}")
-                                else:
-                                    logging.info(f"🖼️ Cover updated on {current_platform}: {media['title']}")
+                        if not same_status or branding_refreshed or scrubbed or seeked:
+                            if not same_status:
+                                action = "⏸️ Paused" if is_paused else "▶️ Playing"
+                            elif seeked:
+                                action = "⏩ Seeked while paused"
+                            elif scrubbed:
+                                action = "⏩ Scrubbed"
+                            else:
+                                action = "🖼️ Cover updated"
+                            logging.info(f"{action} on {branding.platform}: {media['title']}")
 
-                                await sender.push(RPC, build_presence(
-                                    media, current_platform,
-                                    current_art_url, current_button_url, current_album,
-                                    is_paused=False, start_time=media["start_time"]
-                                ))
-
-                                last_key = media_key
-                                last_status = "playing"
-                                last_start_time = media["start_time"]
-                                last_paused_state = None
-
-                        else:
-                            paused_state = _paused_state(media)
-                            if (
-                                track_changed or last_status != "paused"
-                                or branding_refreshed or paused_state != last_paused_state
-                            ):
-                                if track_changed or last_status != "paused":
-                                    logging.info(f"⏸️ Paused on {current_platform}: {media['title']}")
-                                elif paused_state != last_paused_state:
-                                    logging.info(f"⏩ Seeked while paused on {current_platform}: {media['title']}")
-
-                                await sender.push(RPC, build_presence(
-                                    media, current_platform,
-                                    current_art_url, current_button_url, current_album,
-                                    is_paused=True
-                                ))
-
-                                last_key = media_key
-                                last_status = "paused"
-                                last_start_time = 0
-                                last_paused_state = paused_state
-                elif last_key is not None:
+                            await sender.push(RPC, build_presence(media, branding, is_paused, start_time))
+                            shown = Shown(media_key, status, start_time or 0, paused_state)
+                elif shown.key is not None:
                     current_time = time.time()
                     if blank_since is None:
                         blank_since = current_time
                     elif current_time - blank_since >= BLANK_GRACE:
                         logging.info("⏹️ Nothing playing (or invalid data). Clearing status.")
                         await sender.push(RPC, None)
-                        last_key = None
-                        last_status = None
-                        last_start_time = 0
-                        last_paused_state = None
+                        shown = Shown()
                         blank_since = None
 
             except exceptions.ResponseTimeout:
@@ -826,9 +802,7 @@ async def main_loop():
                         pass
                 RPC = None
                 sender.reset()
-                last_key = None
-                last_status = None
-                last_paused_state = None
+                shown = Shown()
             except Exception:
                 logging.exception("Unexpected error in main loop")
 

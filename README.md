@@ -7,7 +7,7 @@ Two Python scripts for Windows that show what you're doing on your Discord profi
 
 ## Setup
 
-Needs Windows 10/11, Python 3.10+ and the Discord desktop app.
+Needs Windows 10/11, Python 3.11+ and the Discord desktop app.
 
 ```bash
 git clone https://github.com/FranPratama/discord-presence-games-youtube.git
@@ -19,7 +19,7 @@ Double-click a `.pyw` file to run it in the background, or run `python <file>` t
 
 ## Browser extension
 
-The `extension` folder feeds `youtube-presence` exact data from your YouTube tabs, incognito included, with real ad detection. Without it the script falls back to Windows "now playing" info and guesses the rest.
+The `extension` folder feeds `youtube-presence` exact data from your YouTube tabs, incognito included, with real ad detection. Without it the script falls back to Windows "now playing" info, only while a YouTube tab is the active tab, and guesses the rest.
 
 1. Open `chrome://extensions`, turn on Developer mode, click Load unpacked and pick `extension`.
 2. For incognito, turn on Allow in Incognito in the extension's details.
