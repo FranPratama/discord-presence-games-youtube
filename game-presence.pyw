@@ -1,7 +1,7 @@
 import logging
 import sys
 import time
-from logging.handlers import RotatingFileHandler
+from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
 import pygetwindow as gw
@@ -10,7 +10,9 @@ from pypresence import DiscordError, DiscordNotFound, InvalidID, PipeClosed, Pre
 # ---------------------------------[ Logging ]---------------------------------
 LOG_PATH = Path(__file__).with_name('game-presence.log')
 
-_log_handlers = [RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding='utf-8')]
+_file_handler = TimedRotatingFileHandler(LOG_PATH, when='midnight', encoding='utf-8')
+_file_handler.rotator = lambda source, dest: Path(source).unlink(missing_ok=True)
+_log_handlers = [_file_handler]
 if sys.stderr:
     _log_handlers.append(logging.StreamHandler())
 
@@ -55,36 +57,24 @@ GAMES = [
 ]
 
 # -----------------------------[ Game detection ]------------------------------
+def _matches(game, title):
+    title = title.lower()
+    triggers = [trigger.lower() for trigger in game["triggers"]]
+    browser = game["require_browser"]
+    if browser:
+        return browser.lower() in title and any(
+            title == trigger or title.startswith(trigger + " -") for trigger in triggers
+        )
+    ignored = [term.lower() for term in game.get("ignored_terms", [])]
+    return any(trigger in title for trigger in triggers) and not any(term in title for term in ignored)
+
 def get_active_game():
     try:
-        windows = gw.getAllTitles()
+        titles = gw.getAllTitles()
     except Exception as e:
         logging.warning(f"Failed to read window titles: {e}")
         return None
-
-    for game in GAMES:
-        for title in windows:
-            title_lower = title.lower()
-
-            if game["require_browser"]:
-                if game["require_browser"].lower() not in title_lower:
-                    continue
-
-            for trigger in game["triggers"]:
-                trigger_lower = trigger.lower()
-
-                if game["require_browser"]:
-                    prefix_match = trigger_lower + " -"
-                    if title_lower == trigger_lower or title_lower.startswith(prefix_match):
-                        return game
-
-                else:
-                    if trigger_lower in title_lower:
-                        ignored_list = game.get("ignored_terms", [])
-                        if any(term.lower() in title_lower for term in ignored_list):
-                            continue
-                        return game
-    return None
+    return next((game for game in GAMES for title in titles if _matches(game, title)), None)
 
 # ---------------------------------[ Discord ]---------------------------------
 def _close_rpc(rpc, clear=False):
