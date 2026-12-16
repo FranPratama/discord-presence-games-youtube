@@ -645,6 +645,10 @@ async def _lookup(media_key, wake):
     await asyncio.wait({task}, timeout=LOOKUP_DEADLINE)
     return task
 
+async def open_media_watcher(notify):
+    manager = await GlobalSystemMediaTransportControlsSessionManager.request_async()
+    return manager, MediaWatcher(manager, asyncio.get_running_loop(), notify)
+
 async def wait_for_wake(wake, timeout):
     try:
         await asyncio.wait_for(wake.wait(), timeout)
@@ -655,9 +659,8 @@ async def wait_for_wake(wake, timeout):
 
 async def main_loop():
     RPC = None
-    manager = await GlobalSystemMediaTransportControlsSessionManager.request_async()
     wake = asyncio.Event()
-    watcher = MediaWatcher(manager, asyncio.get_running_loop(), wake.set)
+    manager, watcher = await open_media_watcher(wake.set)
     sender = PresenceSender()
     feed = ExtensionFeed(wake.set)
     extension_server = await start_extension_server(feed)
@@ -696,9 +699,13 @@ async def main_loop():
                         if media and not _youtube_tab_open():
                             media = None
                 except Exception as e:
-                    logging.warning(f"Failed to read Windows media info: {e}")
-                    await wait_for_wake(wake, RECONNECT_INTERVAL)
-                    continue
+                    logging.warning(f"Failed to read Windows media info, reopening media manager: {e}")
+                    media = None
+                    watcher.close()
+                    try:
+                        manager, watcher = await open_media_watcher(wake.set)
+                    except Exception as e:
+                        logging.warning(f"Failed to reopen Windows media manager: {e}")
 
                 ad_active = False
                 if media and media["title"] and media["title"] not in PLACEHOLDER_TITLES:
