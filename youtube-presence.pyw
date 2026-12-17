@@ -64,6 +64,7 @@ RATE_LIMIT_COUNT = 4
 RATE_LIMIT_WINDOW = 20
 RECONNECT_INTERVAL = 3
 SCRUB_THRESHOLD = 5
+EXTENSION_SCRUB_THRESHOLD = 2
 YOUTUBE_CANDIDATES = 10
 YTMUSIC_TIMEOUT = 6
 
@@ -565,6 +566,9 @@ def build_presence(media, branding, is_paused=False, start_time=None):
         "buttons": [{"label": btn_label, "url": branding.url}]
     }
 
+def _log_discord_reply(response):
+    logging.debug(f"Discord reply: {json.dumps(response, ensure_ascii=False)[:600]}")
+
 class PresenceSender:
     _NOTHING = object()
 
@@ -583,13 +587,21 @@ class PresenceSender:
 
     async def _send(self, rpc, payload, now):
         if payload is None:
-            await rpc.clear()
+            response = await rpc.clear()
         else:
-            await rpc.update(**payload)
+            response = await rpc.update(**payload)
+        _log_discord_reply(response)
         if self._sent_at and now - self._sent_at[-1] < CONFIRM_DELAY:
             self._confirm_at = now + CONFIRM_DELAY
         self._sent_at.append(now)
         self._last_payload = payload
+
+    async def _resync(self, rpc, now):
+        _log_discord_reply(await rpc.clear())
+        self._sent_at.append(now)
+        if self._last_payload is not None:
+            _log_discord_reply(await rpc.update(**self._last_payload))
+            self._sent_at.append(now)
 
     async def push(self, rpc, payload):
         self._pending = payload
@@ -615,9 +627,8 @@ class PresenceSender:
         if self._confirm_at is not None and now >= self._confirm_at:
             self._confirm_at = None
             if self._last_payload is not self._NOTHING:
-                logging.debug("Re-sending latest presence after burst")
-                await self._send(rpc, self._last_payload, now)
-                self._confirm_at = None
+                logging.debug("Resyncing presence after burst (clear + set)")
+                await self._resync(rpc, now)
 
     def seconds_until_ready(self):
         now = time.monotonic()
@@ -694,6 +705,7 @@ async def main_loop():
 
                 try:
                     media = feed.current()
+                    from_extension = media is not None
                     if media is None:
                         media = await get_media_info(manager)
                         if media and not _youtube_tab_open():
@@ -769,9 +781,10 @@ async def main_loop():
                         start_time = None if is_paused else media["start_time"]
                         paused_state = _paused_state(media) if is_paused else None
                         same_status = not track_changed and shown.status == status
+                        scrub_threshold = EXTENSION_SCRUB_THRESHOLD if from_extension else SCRUB_THRESHOLD
                         scrubbed = (
                             same_status and not is_paused
-                            and abs(start_time - shown.start_time) > SCRUB_THRESHOLD
+                            and abs(start_time - shown.start_time) > scrub_threshold
                         )
                         seeked = same_status and is_paused and paused_state != shown.paused_state
 

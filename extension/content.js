@@ -8,11 +8,17 @@ const TITLE_COUNTER = /^\(\d+\)\s+/;
 const ARTWORK_VIDEO_ID = /\/vi(?:_webp)?\/([\w-]{11})\//;
 const ARTIST_SELECTORS = ["ytd-watch-metadata ytd-channel-name a", "ytmusic-player-bar .byline a"];
 const ALBUM_SELECTOR = 'ytmusic-player-bar .byline a[href*="browse/MPRE"]';
+const MUSIC_HOST = "music.youtube.com";
+const PLAYER_BAR_TITLE = "ytmusic-player-bar .title";
+const PLAYER_BAR_IMAGE = "ytmusic-player-bar img.image";
+const MISMATCH_GRACE_MS = 3000;
+const WAITING = Symbol("waiting");
 
 // ----------------------------------[ State ]----------------------------------
 let lastSent = null;
 let lastSentAt = 0;
 let reportedGone = true;
+let mismatchSince = null;
 
 // ------------------------------[ Page readers ]-------------------------------
 function findVideo() {
@@ -63,20 +69,60 @@ function findVideoId(artwork) {
   return fromArtwork ? fromArtwork[1] : null;
 }
 
+function artBase(url) {
+  return (url || "").split("=")[0];
+}
+
+function pageTrack(meta) {
+  return {
+    title: ((meta && meta.title) || titleFromDocument()).trim(),
+    artist: ((meta && meta.artist) || artistFromPage()).trim(),
+    album: (meta && meta.album) || albumFromPage(),
+    artwork: meta ? largestArtwork(meta.artwork) : null,
+  };
+}
+
+function musicTrack(meta) {
+  const titleElement = document.querySelector(PLAYER_BAR_TITLE);
+  const domTitle = titleElement ? titleElement.textContent.trim() : "";
+  if (!meta || !domTitle) {
+    mismatchSince = null;
+    return pageTrack(meta);
+  }
+  const image = document.querySelector(PLAYER_BAR_IMAGE);
+  const domArt = image && image.src.startsWith("https://") ? image.src : null;
+  const metaTitle = (meta.title || "").trim();
+  const metaArt = largestArtwork(meta.artwork);
+  const titleMatches = metaTitle !== "" && domTitle.toLowerCase().includes(metaTitle.toLowerCase());
+  const artMatches = !domArt || artBase(metaArt) === artBase(domArt);
+
+  if (!titleMatches || !artMatches) {
+    const now = Date.now();
+    if (mismatchSince === null) mismatchSince = now;
+    if (now - mismatchSince <= MISMATCH_GRACE_MS) return WAITING;
+    return { title: domTitle, artist: artistFromPage(), album: albumFromPage(), artwork: domArt };
+  }
+
+  mismatchSince = null;
+  return {
+    title: metaTitle,
+    artist: (meta.artist || artistFromPage()).trim(),
+    album: meta.album || albumFromPage(),
+    artwork: domArt || metaArt,
+  };
+}
+
 function snapshot() {
   const video = findVideo();
   if (!video || !(video.duration > 0)) return null;
   const meta = navigator.mediaSession && navigator.mediaSession.metadata;
-  const title = ((meta && meta.title) || titleFromDocument()).trim();
-  if (!title) return null;
-  const artwork = meta ? largestArtwork(meta.artwork) : null;
+  const track = location.hostname === MUSIC_HOST ? musicTrack(meta) : pageTrack(meta);
+  if (track === WAITING) return WAITING;
+  if (!track.title) return null;
   const player = document.querySelector("#movie_player");
   return {
-    title,
-    artist: ((meta && meta.artist) || artistFromPage()).trim(),
-    album: (meta && meta.album) || albumFromPage(),
-    artwork,
-    videoId: findVideoId(artwork),
+    ...track,
+    videoId: findVideoId(track.artwork),
     host: location.hostname,
     position: video.currentTime,
     duration: video.duration,
@@ -114,6 +160,7 @@ function reportGone() {
 
 function tick() {
   const state = snapshot();
+  if (state === WAITING) return;
   if (!state) {
     reportGone();
     return;
